@@ -69,7 +69,7 @@ function TxList({ rows, limit }: { rows: Tx[]; limit?: number }) {
     <ul className="txs">
       {shown.map((t) => {
         const [acct, amt] = amountOf(t);
-        const what = t.type === "Expense" ? (isGapRow(t) ? "Found missing" : t.category || "No category") : t.type;
+        const what = isGapRow(t) ? `Recalibrate${amt < 0 ? " · found missing" : " · extra"}` : t.type === "Expense" ? t.category || "No category" : t.type;
         return (
           <li key={`${t.tab}-${t.row}`}>
             <div className="main">

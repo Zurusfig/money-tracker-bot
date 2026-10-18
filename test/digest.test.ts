@@ -63,7 +63,7 @@ describe("daily digest", () => {
 
   it("last day of the month adds the monthly summary", async () => {
     const s = await withEntries("2026-10-31T14:30:00Z", ["0", "300 mystery"]);
-    // bal row -> Untracked
+    // bal row -> Recalibrate
     s.setCell("2026 Q4", 2, 2, 100);
     const { deps } = makeDeps(s, "2026-10-31T14:30:00Z");
     await handleEvent(deps, textEvent("bal k 60"), OWNER);
@@ -71,7 +71,7 @@ describe("daily digest", () => {
     expect(out).toMatch(/Month summary/);
     // fixture has dated rows on Oct 1, 2, 4, 5 + today
     expect(out).toMatch(/Days with an entry or `0`: 5 \/ 31/);
-    expect(out).toMatch(/Untracked total: 40/);
+    expect(out).toMatch(/Recalibrated: 70 found missing, 120 extra \(not counted as spending\)/); // 40 from this bal + fixture rows
     expect(out).toMatch(/Expense rows without a category: \d+/);
     expect(out).toMatch(/📏 Logging accuracy: \d+% captured, [\d,]+ unlogged/);
   });

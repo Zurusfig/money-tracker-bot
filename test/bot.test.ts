@@ -29,6 +29,20 @@ describe("setup", () => {
     expect(sheets.getFormula(Q4, 2, 16)).toMatch(/,P2,/); // untouched
   });
 
+  it("migrates old bot bal rows (Expense/Untracked) to Recalibrate once", async () => {
+    const { sheets, send } = await setup();
+    await sheets.update(`'${Q4}'!A46:E47`, [[46300, "Expense", "Untracked", "bal check", -40], [46300, "Expense", "Transportation", "bal check", -5]]);
+    sheets.setCell(Q4, 46, 14, "Lold1");
+    sheets.setCell(Q4, 47, 14, "Lold2");
+    await send(textEvent("help"));
+    expect(row(sheets, 46).slice(1, 3)).toEqual(["Recalibrate", null]);
+    expect(row(sheets, 47).slice(1, 3)).toEqual(["Recalibrate", "Transportation"]);
+    sheets.setCell(Q4, 46, 1, "Expense"); // a later manual edit stays
+    resetSetupCache();
+    await send(textEvent("help"));
+    expect(sheets.getCell(Q4, 46, 1)).toBe("Expense");
+  });
+
   it("seeds a visible _Config from _Template headers with the built-in codes", async () => {
     const { sheets, send } = await setup();
     await send(textEvent("help"));
@@ -185,20 +199,20 @@ describe("typed entries", () => {
     const { sheets, send, replies } = await setup();
     await send(textEvent("0"));
     expect(lastText(replies)).toBe("✓ No-spend day: 2026-10-09");
-    expect(sheets.getCell("_BotLog", 2, 2)).toBe("nospend");
+    expect((await sheets.batchGet(["'_BotLog'!C2:C9"]))[0].flat()).toContain("nospend");
     await send(textEvent("0"));
     expect(lastText(replies)).toMatch(/already/);
   });
 
-  it("bal writes the gap as Untracked (Transportation for Rabbit)", async () => {
+  it("bal writes the gap as a Recalibrate row (not spending)", async () => {
     const { sheets, send, replies } = await setup();
     sheets.setCell(Q4, 2, 2, 3320.5); // computed C2 K-Bank
     sheets.setCell(Q4, 9, 2, 50); // Rabbit
     await send(textEvent("bal k 3200"));
-    expect(row(sheets, 46).slice(0, 5)).toEqual([46304, "Expense", "Untracked", "bal check", -120.5]);
-    expect(lastText(replies)).toBe("K-Bank was off by -120.5 (sheet 3,320.5, real 3,200). Logged as Untracked.\n📏 Since last check 4 days ago: ฿0 logged, ฿121 unlogged → 0% captured.");
+    expect(row(sheets, 46).slice(0, 5)).toEqual([46304, "Recalibrate", null, "bal check", -120.5]);
+    expect(lastText(replies)).toBe("K-Bank was off by -120.5 (sheet 3,320.5, real 3,200). Recalibrated (not counted as spending).\n📏 Since last check 4 days ago: ฿0 logged, ฿121 unlogged → 0% captured.");
     await send(textEvent("bal r 33"));
-    expect(row(sheets, 47).slice(1, 3)).toEqual(["Expense", "Transportation"]);
+    expect(row(sheets, 47).slice(1, 3)).toEqual(["Recalibrate", "Transportation"]);
     expect(sheets.getCell(Q4, 47, 9)).toBe(-17);
     await send(textEvent("bal r 50"));
     expect(lastText(replies)).toMatch(/matches/);

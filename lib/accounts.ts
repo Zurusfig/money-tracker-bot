@@ -5,7 +5,7 @@ export type AccountDef = {
   code: string; // what you type: "65 lunch m"
   name: string; // must match the row 18 header in quarter tabs
   isDefault: boolean; // used when no code is typed
-  balCategory: string; // category for `bal` gap rows ("" = Untracked)
+  balCategory: string; // optional label on `bal` Recalibrate rows
   aliases: string[]; // other header spellings, e.g. "Bank" on older tabs
   slipNames: string[]; // words on a slip that identify this account as the payer
 };

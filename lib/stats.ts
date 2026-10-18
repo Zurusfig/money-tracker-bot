@@ -10,7 +10,7 @@ import { buildReport, driftLine, monthLine } from "./accuracyReport";
 import {
   MONTHS, addDays, bkkToday, isoDate, prevQuarterTabName, quarterTabName, weekdayOf, type Ymd,
 } from "./time";
-import { UNTRACKED, allRows, readQuarter, type ParsedRow } from "./workbook";
+import { allRows, readQuarter, type ParsedRow } from "./workbook";
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const label = (d: Ymd) => `${DAYS[weekdayOf(d)]} ${d.d} ${MONTHS[d.m - 1].slice(0, 3).replace(/^./, (c) => c.toUpperCase())}`;
@@ -132,12 +132,11 @@ export async function buildStats(api: SheetsApi, acc: Accounts, now: Date = new 
   const days = new Set(monthRows.map((r) => isoDate(r.date)));
   for (const d of noSpend) if (d.startsWith(isoDate(today).slice(0, 7))) days.add(d);
   const blank = monthRows.filter((r) => r.type === "Expense" && !r.category).length;
-  const untracked = spent(monthRows.filter((r) => r.category === UNTRACKED));
   fields.push(
     { name: "📏 Logging accuracy", value: `**${pct(report.month.captured)}** captured this month · ${baht(report.month.unlogged)} unlogged\n${monthLine(report)}${driftLine(report) ? `\n${driftLine(report)}` : ""}` },
     { name: "💰 Income this month", value: baht(income), inline: true },
     { name: "✍️ Days logged", value: `${days.size} / ${today.d}`, inline: true },
-    { name: "❓ Needs a category", value: `${blank} rows${untracked > 0 ? `\nUntracked ${baht(untracked)}` : ""}`, inline: true },
+    { name: "❓ Needs a category", value: `${blank} rows`, inline: true },
   );
 
   // Usable money leads; total is secondary

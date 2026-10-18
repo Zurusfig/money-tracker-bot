@@ -12,11 +12,11 @@ import {
   addCheck, ensureBotTabs, lastLiveWrite, log, matchCategoryName, readChecks, matchOwnAccount, matchRule,
   readAccounts, readLog, readOwnAccounts, readRules, saveRule,
 } from "./state";
-import { addDays, bkkToday, isoDate, parseIso, quarterTabName, type Ymd } from "./time";
+import { addDays, bkkToday, isoDate, parseIso, prevQuarterTabName, quarterTabName, type Ymd } from "./time";
 
 const ymdOf = (s: string) => parseIso(s)!;
 import {
-  TEMPLATE, UNTRACKED, addCategory, clearRow, ensureQuarter, ensureUntracked, findRowById, readBalances,
+  TEMPLATE, UNTRACKED, addCategory, allRows, clearRow, ensureQuarter, ensureUntracked, findRowById, readBalances,
   readCategories, readQuarter, readRow, updateCells, writeEntry, type Entry, type ParsedRow,
 } from "./workbook";
 
@@ -62,7 +62,7 @@ function pb(params: Record<string, string>): string {
 }
 
 function rowButtons(tab: string, id: string, type = "Expense"): QuickItem[] {
-  if (type === "Transfer") return [{ label: "Delete", data: pb({ a: "del", t: tab, id }) }];
+  if (type === "Transfer" || type === "Recalibrate") return [{ label: "Delete", data: pb({ a: "del", t: tab, id }) }];
   return [
     { label: "Account", data: pb({ a: "ma", t: tab, id }) },
     { label: "Category", data: pb({ a: "mc", t: tab, id }) },
@@ -91,6 +91,32 @@ export function resetSetupCache() {
   setupDone = null;
 }
 
+// Once: older `bal` rows were written as Expense/Untracked. Turn them into Recalibrate rows
+// so they stop counting as spending. Only bot rows (description "bal check", ID from LINE).
+async function migrateBalRows(d: Deps) {
+  if ((await readLog(d.sheets)).some((e) => e.kind === "migrate" && e.detail === "bal-recalibrate")) return;
+  const acc = await readAccounts(d.sheets);
+  const titles = new Set((await d.sheets.listTabs()).map((t) => t.title));
+  const today = bkkToday(now(d));
+  let n = 0;
+  for (const tab of [prevQuarterTabName(today), quarterTabName(today)]) {
+    if (!titles.has(tab)) continue;
+    let view;
+    try {
+      view = await readQuarter(d.sheets, tab, acc);
+    } catch {
+      continue;
+    }
+    for (const r of allRows(view)) {
+      if (r.type !== "Expense" || r.description.trim().toLowerCase() !== "bal check" || !r.id.startsWith("L")) continue;
+      await updateCells(d.sheets, tab, r.row, new Map<number, Cell>([[1, "Recalibrate"], ...(r.category === UNTRACKED ? [[2, ""] as [number, Cell]] : [])]));
+      n++;
+    }
+  }
+  await log(d.sheets, "migrate", "", "", "bal-recalibrate");
+  if (n) console.log(`migrated ${n} bal rows to Recalibrate`);
+}
+
 async function ensureSetup(d: Deps) {
   setupDone ??= (async () => {
     await ensureBotTabs(d.sheets);
@@ -98,6 +124,7 @@ async function ensureSetup(d: Deps) {
     await ensureUntracked(d.sheets, TEMPLATE);
     const current = quarterTabName(bkkToday(now(d)));
     if (tabs.some((t) => t.title === current)) await ensureUntracked(d.sheets, current);
+    await migrateBalRows(d);
   })().catch((e) => {
     setupDone = null;
     throw e;
@@ -334,16 +361,16 @@ async function bal(d: Ctx, account: AccountName, actual: number, id: string, tod
   if (gap === 0) {
     head = `✅ ${account} matches the sheet (${fmt(actual)}). Nothing logged.`;
   } else {
-    const category = d.acc.balCategory(account) || UNTRACKED;
+    // Recalibrate: fixes the balance, never counted as spending or in category totals
     const res = await writeEntry(d.sheets, {
-      date: today, type: "Expense", category, description: "bal check", amounts: { [account]: gap }, id,
+      date: today, type: "Recalibrate", category: d.acc.balCategory(account), description: "bal check", amounts: { [account]: gap }, id,
     }, d.acc);
     if (res.duplicate) return [text(`Already logged (${res.tab} row ${res.row}).`)];
     await log(d.sheets, "write", res.tab, id, `bal ${account} ${gap}`);
-    buttons = rowButtons(res.tab, id);
+    buttons = rowButtons(res.tab, id, "Recalibrate");
     head = gap < 0
-      ? `${account} was off by -${fmt(gap)} (sheet ${fmt(sheet.value)}, real ${fmt(actual)}). Logged as ${category}.`
-      : `${account} has +${fmt(gap)} more than the sheet (sheet ${fmt(sheet.value)}, real ${fmt(actual)}): probably unlogged income or a refund, or something logged twice. Logged as ${category}.`;
+      ? `${account} was off by -${fmt(gap)} (sheet ${fmt(sheet.value)}, real ${fmt(actual)}). Recalibrated (not counted as spending).`
+      : `${account} has +${fmt(gap)} more than the sheet (sheet ${fmt(sheet.value)}, real ${fmt(actual)}): probably unlogged income or a refund, or something logged twice. Recalibrated (not counted as spending).`;
   }
   await addCheck(d.sheets, { date: todayS, account, sheet: sheet.value, real: actual, gap, id });
   const a = since ? { ...since, unlogged: since.unlogged + Math.max(0, -gap), captured: null as number | null } : null;

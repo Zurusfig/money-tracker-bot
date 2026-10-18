@@ -62,7 +62,7 @@ describe("bal and missed in LINE", () => {
     await handleEvent(day2.deps, textEvent("200 coffee"), OWNER);
     s.setCell("2026 Q4", 2, 2, 800); // what the sheet formula would show
     await handleEvent(day2.deps, textEvent("bal k 700"), OWNER);
-    expect(lastText(day2.replies)).toBe("K-Bank was off by -100 (sheet 800, real 700). Logged as Untracked.\n📏 Since last check 3 days ago: ฿200 logged, ฿100 unlogged → 67% captured.");
+    expect(lastText(day2.replies)).toBe("K-Bank was off by -100 (sheet 800, real 700). Recalibrated (not counted as spending).\n📏 Since last check 3 days ago: ฿200 logged, ฿100 unlogged → 67% captured.");
 
     await handleEvent(day2.deps, textEvent("missed"), OWNER);
     const r = lastText(day2.replies);

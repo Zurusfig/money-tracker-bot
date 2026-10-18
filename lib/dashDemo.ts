@@ -48,7 +48,7 @@ function demoTxs(today: Ymd): Tx[] {
     }
     if (d.d === 1) out.push({ date, type: "Income", category: "", description: "allowance", amounts: { "K-Bank": 7000 }, tab: "demo", row: row++ });
     // a correction every ~10 days, like real bal checks
-    if (d.d % 10 === 0) out.push({ date, type: "Expense", category: "Untracked", description: "bal check", amounts: { "K-Bank": -Math.round(80 + r() * 400) }, tab: "demo", row: row++ });
+    if (d.d % 10 === 0) out.push({ date, type: "Recalibrate", category: "", description: "bal check", amounts: { "K-Bank": -Math.round(80 + r() * 400) }, tab: "demo", row: row++ });
     for (const [cat, p, lo, hi] of CATS) {
       if (r() > p) continue;
       const amt = Math.round(lo + r() * (hi - lo));

@@ -1,7 +1,7 @@
 // How much spending slips past logging. Pure functions over rows; runs in the browser too.
 //
 // "Gap" rows are corrections, not real purchases: Type "Recalibrate" (manual), and rows the
-// `bal` command writes (description "bal check", usually category Untracked).
+// `bal` command writes (Type Recalibrate, description "bal check"; older ones were Expense/Untracked).
 // Money that left an account without a row = negative gap amounts ("unlogged").
 // Money that showed up without a row = positive gap amounts ("extra": unlogged income/refunds or double-logging).
 import type { Tx } from "./dash";

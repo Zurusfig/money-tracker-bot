@@ -3,9 +3,9 @@ import { get, type SheetsApi } from "./sheets";
 import { BUDGET, ensureBotTabs, readAccounts, readBudgetTab, readLog } from "./state";
 import { bkkToday, bkkWeekday, daysInMonth, isoDate, quarterTabName, sameDay } from "./time";
 import { readUsable, recentDailySpend, runwayText, type BalanceLine } from "./usable";
-import { ago, daysApart, pct } from "./accuracy";
+import { accuracyOf, ago, daysApart, pct } from "./accuracy";
 import { STALE_DAYS, buildReport, driftLine, monthLine } from "./accuracyReport";
-import { UNTRACKED, allRows, readQuarter, type ParsedRow } from "./workbook";
+import { allRows, readQuarter, type ParsedRow } from "./workbook";
 
 export const NEAR_BUDGET = 0.9;
 
@@ -115,12 +115,12 @@ export async function buildDigest(api: SheetsApi, nowDate: Date = new Date()): P
     const prefix = isoDate(today).slice(0, 7);
     const days = new Set(monthRows.map((r) => isoDate(r.date)));
     for (const d of noSpendDates) if (d.startsWith(prefix)) days.add(d);
-    const untracked = spent(monthRows.filter((r) => r.category === UNTRACKED));
+    const recal = accuracyOf(monthRows.map((r) => ({ date: isoDate(r.date), type: r.type, category: r.category, description: r.description, amounts: r.amounts as Record<string, number>, tab, row: r.row })), `${prefix}-01`, `${prefix}-31`);
     const blank = monthRows.filter((r) => r.type === "Expense" && !r.category).length;
     out.push(
       "**Month summary**",
       `- Days with an entry or \`0\`: ${days.size} / ${today.d}`,
-      `- Untracked total: ${fmt(untracked)}`,
+      `- Recalibrated: ${fmt(recal.unlogged)} found missing${recal.extra > 0 ? `, ${fmt(recal.extra)} extra` : ""} (not counted as spending)`,
       `- Expense rows without a category: ${blank}`,
     );
     const r = await buildReport(api, acc, today);
