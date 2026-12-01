@@ -29,14 +29,18 @@ describe("setup", () => {
     expect(sheets.getFormula(Q4, 2, 16)).toMatch(/,P2,/); // untouched
   });
 
-  it("migrates old bot bal rows (Expense/Untracked) to Recalibrate once", async () => {
+  it("migrates old bot bal rows once (Recalibrate, or Expense for balance-tracked)", async () => {
     const { sheets, send } = await setup();
     await sheets.update(`'${Q4}'!A46:E47`, [[46300, "Expense", "Untracked", "bal check", -40], [46300, "Expense", "Transportation", "bal check", -5]]);
     sheets.setCell(Q4, 46, 14, "Lold1");
     sheets.setCell(Q4, 47, 14, "Lold2");
+    await sheets.update(`'${Q4}'!A48:D48`, [[46300, "Recalibrate", "Transportation", "bal check"]]);
+    sheets.setCell(Q4, 48, 9, -12); // Rabbit
+    sheets.setCell(Q4, 48, 14, "Lold3");
     await send(textEvent("help"));
     expect(row(sheets, 46).slice(1, 3)).toEqual(["Recalibrate", null]);
     expect(row(sheets, 47).slice(1, 3)).toEqual(["Recalibrate", "Transportation"]);
+    expect(row(sheets, 48).slice(1, 4)).toEqual(["Expense", "Transportation", "bal spend"]);
     sheets.setCell(Q4, 46, 1, "Expense"); // a later manual edit stays
     resetSetupCache();
     await send(textEvent("help"));
@@ -204,7 +208,7 @@ describe("typed entries", () => {
     expect(lastText(replies)).toMatch(/already/);
   });
 
-  it("bal writes the gap as a Recalibrate row (not spending)", async () => {
+  it("bal: Recalibrate row (not spending); balance-tracked Rabbit logs spending", async () => {
     const { sheets, send, replies } = await setup();
     sheets.setCell(Q4, 2, 2, 3320.5); // computed C2 K-Bank
     sheets.setCell(Q4, 9, 2, 50); // Rabbit
@@ -212,7 +216,8 @@ describe("typed entries", () => {
     expect(row(sheets, 46).slice(0, 5)).toEqual([46304, "Recalibrate", null, "bal check", -120.5]);
     expect(lastText(replies)).toBe("K-Bank was off by -120.5 (sheet 3,320.5, real 3,200). Recalibrated (not counted as spending).\n📏 Since last check 4 days ago: ฿0 logged, ฿121 unlogged → 0% captured.");
     await send(textEvent("bal r 33"));
-    expect(row(sheets, 47).slice(1, 3)).toEqual(["Recalibrate", "Transportation"]);
+    expect(row(sheets, 47).slice(1, 4)).toEqual(["Expense", "Transportation", "bal spend"]);
+    expect(lastText(replies)).toBe("✓ Rabbit: 17 spent since the last check (sheet 50, real 33). Logged as Transportation.");
     expect(sheets.getCell(Q4, 47, 9)).toBe(-17);
     await send(textEvent("bal r 50"));
     expect(lastText(replies)).toMatch(/matches/);

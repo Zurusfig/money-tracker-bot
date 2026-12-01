@@ -163,6 +163,7 @@ flowchart LR
 10. [Troubleshooting](#troubleshooting)
 11. [Development](#development)
 12. [Dashboard (optional)](#dashboard-optional)
+13. [iPhone Shortcut: log without opening LINE (optional)](#iphone-shortcut-log-without-opening-line-optional)
 
 Setup takes about 30 to 45 minutes. Keep a text file open and paste each value into it as you go:
 
@@ -315,13 +316,13 @@ Done. 🎉
 | `cats` | List your categories |
 | `dash` | Link to the dashboard (charts, budget editor) |
 | `bal` | Usable money and how many days it lasts, each account, then the total |
-| `bal b 3200` | "My real balance is 3200." Adds a `Recalibrate` row for the difference (fixes the balance, not counted as spending) and shows how much you captured since that account's last check |
+| `bal b 3200` | "My real balance is 3200." Adds a `Recalibrate` row for the difference (fixes the balance, not counted as spending) and shows how much you captured since that account's last check. On a balance-tracked account (one with a bal category, e.g. Rabbit) money that left is logged as spending in that category instead |
 | `missed` | Logging accuracy: % of spending captured this month and the last 3 months, when each usable account was last checked, how far off usable money could be |
 | `stats` | Dashboard on Discord: today, this week (from Monday), this month, categories vs targets, biggest purchases |
 | `undo` | Removes the last row the bot wrote |
 | `0` | "I spent nothing today" |
 | `help` | Command list with your account codes |
-| 📷 slip photo | Reads amount, bank, recipient, date, reference |
+| 📷 slip photo | Reads amount, bank, recipient, date, reference, memo |
 
 **Buttons** under each confirmation:
 - **Account**: move the amount to another account
@@ -339,6 +340,7 @@ New categories (from `#tag` or the ➕ button) go into the first empty slot in P
 
 **Slips**:
 - Sending the same slip twice is ignored.
+- A memo typed in your bank app when paying (บันทึกช่วยจำ) becomes the description and decides the category: `lunch` goes through the usual category order, `#coffee` forces a category (created if new) and is remembered for that memo.
 - If the amount is unclear, the bot asks "Is 1,250 right?" before writing anything.
 - A slip paid *to* one of your own accounts (listed in `_Accounts`) is logged as a transfer.
 
@@ -368,7 +370,7 @@ All settings live in the sheet. No redeploy needed.
 | Code | What you type. Letters/digits, unique. Not `bal`, `undo`, `help` |
 | Account | Exactly the row 18 header in quarter tabs |
 | Default (x) | Account used when you type no code. One row only |
-| bal category | Optional label for `bal` Recalibrate rows (e.g. a transit card might use `Transportation`). Only a hint for you; Recalibrate rows never count toward category totals |
+| bal category | Makes the account **balance-tracked**: you don't log each payment, you send `bal` now and then and the drop is logged as spending in this category (e.g. Rabbit → `Transportation`). Blank = a normal account, where a `bal` gap is a Recalibrate row |
 | Also called | Other header spellings in older tabs, comma separated |
 | Slip names | Words printed on slips from this bank/app, e.g. `k plus, kbank` |
 
@@ -464,6 +466,61 @@ Quarter tabs in an older layout (header not on row 18) are skipped and listed at
 DASH_DEMO=1 npm run dev     # then open http://localhost:3000/dashboard
 ```
 
+### iPhone Shortcut: log without opening LINE (optional)
+
+Pay in your bank app, leave the app, and the slip is logged. No tap. You get a notification like `✓ 65 Food & Drinks · K-Bank · lunch`.
+
+How it works: an iPhone automation runs when you close a bank app, takes slips saved to Photos in the last 5 minutes, and sends them to `/api/quick` on your Vercel app. Same reading, same rules and the same duplicate check as sending a slip in LINE.
+
+**Tip: write a memo when you pay.** Most Thai bank apps have a memo field (บันทึกช่วยจำ) that is printed on the slip. Type `lunch` and the bot uses it as the description and to pick the category. Type `#coffee` to force a category.
+
+**1. Token.** Make a long random string (e.g. `openssl rand -hex 24`, or a password generator). Add it in Vercel as `QUICK_TOKEN` and redeploy. Without it the endpoint is off.
+
+**2. Save slips to Photos.** In each bank app (K PLUS, MAKE by KBank, SCB EASY, TrueMoney), turn on saving slips to Photos automatically if the app has that setting (often in the app's settings, called something like "save slip" / "บันทึกสลิป"). If it doesn't, tap the app's save button on the receipt screen before leaving.
+
+**3. Make the shortcut** (Shortcuts app → Shortcuts tab → `+`), name it `Log slips`:
+
+1. **Find Photos**
+   - Add filter: `Creation Date` `is in the last` `5 minutes`
+   - Sort by `Creation Date`, `Latest First`, Limit `3`
+2. **Repeat with Each** (item in `Photos`)
+   1. **Get Contents of URL**
+      - URL: `https://<your-app>.vercel.app/api/quick?quiet=1`
+      - Method: `POST`
+      - Headers: `Authorization` = `Bearer <your QUICK_TOKEN>`
+      - Request Body: `Form`, add field: key `image`, type `File`, value `Repeat Item`
+   2. **If** `Contents of URL` `has any value`
+      - **Show Notification**: `Contents of URL`
+   3. **End If**
+3. **End Repeat**
+
+Run it once by hand and allow access to Photos. With nothing new it does nothing.
+
+**4. Run it when a bank app closes** (Shortcuts app → Automation tab → `+` → **App**):
+- Choose: K PLUS, MAKE by KBank, SCB EASY, TrueMoney (one automation can have several apps)
+- Tick **Is Closed**, untick Is Opened
+- **Run Immediately**, turn off Notify When Run
+- Next → **Run Shortcut** → `Log slips`
+
+**What happens when**
+
+| Case | Result |
+|---|---|
+| Paid, left the app | Logged, notification |
+| Opened the app only to check something | No new photo, nothing sent |
+| Left the app again within 5 minutes | Same photo: skipped without calling Gemini, no notification |
+| Latest photo isn't a slip | Nothing logged, no notification |
+| Amount unclear | Nothing logged, notification says to send the slip in LINE (it asks "Is 1,250 right?" there) |
+| No category found | Logged without one, it shows up in the nightly digest |
+
+The payer account comes from the slip (`Slip names` in `_Config`: K PLUS → K-Bank, MAKE → Make, SCB, TrueMoney). Payments to your own accounts (`_Accounts`) become transfers, so a Rabbit top-up from K PLUS logs as K-Bank → Rabbit if the top-up recipient is listed there with code `r`.
+
+**Typed entries, one tap** (optional): a second shortcut with **Ask for Input** (text) → **Get Contents of URL** (same URL without `?quiet=1`, same header, Request Body `Form`, field `text` = `Provided Input`) → **Show Notification**. Put it on the Home Screen or Back Tap (Settings → Accessibility → Touch → Back Tap). Every command works: `65 lunch`, `t k r 500`, `bal r 33`, `undo`.
+
+**Rabbit / cash / anything without a slip**: Rabbit has a bal category (`Transportation`), so don't log trips. Top up (logged as a transfer), and every week or so check the balance the gate shows and send `bal r <balance>`. The drop is logged as Transportation spending.
+
+---
+
 ### Development
 
 ```bash
@@ -509,7 +566,7 @@ npm run template
 - The tab is chosen by the entry date (`YYYY QN`). Columns are found by reading row 18.
 - A new row goes in its month's block, after the last dated row. Rows without a date are never overwritten. If a block is full, a row is inserted before the next month header.
 - Dates are written as real dates. Typed text that looks like a formula stays plain text.
-- Column O holds a unique ID (`L<LINE message id>` or `S<slip reference>`), so retries and repeated slips never duplicate.
+- Column O holds a unique ID (`L<LINE message id>`, `S<slip reference>` or `Q<shortcut request>`), so retries and repeated slips never duplicate.
 - `undo` and Delete clear the row's values instead of deleting the row, so formulas and month blocks never shift.
 - New quarter: copies `_Template`, sets R1/R2, copies last quarter's balances into the Start column.
 

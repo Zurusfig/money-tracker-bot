@@ -18,6 +18,8 @@ export const config = {
   get geminiModel() { return process.env.GEMINI_MODEL || "gemini-3.5-flash"; },
   get discordWebhookUrl() { return process.env.DISCORD_WEBHOOK_URL || ""; },
   get cronSecret() { return need("CRON_SECRET"); },
+  // iPhone Shortcut → /api/quick (optional; the route is off without it)
+  get quickToken() { return process.env.QUICK_TOKEN?.trim() || ""; },
   // Dashboard (LIFF): LINE Login channel in the same provider as the Messaging API channel
   get lineLoginChannelId() { return need("LINE_LOGIN_CHANNEL_ID"); },
   get liffId() { return need("NEXT_PUBLIC_LIFF_ID"); },

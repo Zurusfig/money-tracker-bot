@@ -22,7 +22,7 @@ export async function realWorkbook(): Promise<FakeSheets> {
 
 export const OWNER = "Uowner";
 
-export function slip(over: Partial<{ [K in keyof SlipData]: SlipData[K] extends { value: infer V } ? V | [V, number] : SlipData[K] }> = {}): SlipData {
+export function slip(over: Partial<{ [K in keyof SlipData]: NonNullable<SlipData[K]> extends { value: infer V } ? V | [V, number] : SlipData[K] }> = {}): SlipData {
   const f = <T,>(v: T | [T, number], def: T): { value: T; confidence: number } =>
     Array.isArray(v) ? { value: v[0], confidence: v[1] } : { value: (v ?? def) as T, confidence: 0.99 };
   return {
@@ -33,6 +33,7 @@ export function slip(over: Partial<{ [K in keyof SlipData]: SlipData[K] extends 
     recipient_account: f(over.recipient_account as string, "xxx-x-x9999-x"),
     datetime: f(over.datetime as string, "2026-10-09 12:30"),
     transaction_ref: f(over.transaction_ref as string, "015282123456ABC1234"),
+    memo: f(over.memo as unknown as string, ""),
     category: f(over.category as string, "Shopping"),
   };
 }

@@ -23,6 +23,8 @@ import {
 export const CATEGORY_MIN_CONFIDENCE = 0.75;
 export const AMOUNT_MIN_CONFIDENCE = 0.9;
 export const FIELD_MIN_CONFIDENCE = 0.6;
+const BAL_CHECK = "bal check"; // Recalibrate rows from `bal`
+const BAL_SPEND = "bal spend"; // Expense rows from `bal` on balance-tracked accounts
 
 export type Deps = { sheets: SheetsApi; line: LineApi; ai: Ai; notify: Notifier; now?: () => Date };
 // Per-event context: deps + accounts from _Config
@@ -91,10 +93,12 @@ export function resetSetupCache() {
   setupDone = null;
 }
 
-// Once: older `bal` rows were written as Expense/Untracked. Turn them into Recalibrate rows
-// so they stop counting as spending. Only bot rows (description "bal check", ID from LINE).
+// Once: older `bal` rows were written as Expense/Untracked and counted as spending. Fix bot rows
+// (description "bal check", ID from LINE): gaps on balance-tracked accounts (bal category set, e.g. Rabbit)
+// become Expense in that category, everything else becomes Recalibrate.
+const MIGRATION = "bal-rows-v2";
 async function migrateBalRows(d: Deps) {
-  if ((await readLog(d.sheets)).some((e) => e.kind === "migrate" && e.detail === "bal-recalibrate")) return;
+  if ((await readLog(d.sheets)).some((e) => e.kind === "migrate" && e.detail === MIGRATION)) return;
   const acc = await readAccounts(d.sheets);
   const titles = new Set((await d.sheets.listTabs()).map((t) => t.title));
   const today = bkkToday(now(d));
@@ -108,13 +112,20 @@ async function migrateBalRows(d: Deps) {
       continue;
     }
     for (const r of allRows(view)) {
-      if (r.type !== "Expense" || r.description.trim().toLowerCase() !== "bal check" || !r.id.startsWith("L")) continue;
-      await updateCells(d.sheets, tab, r.row, new Map<number, Cell>([[1, "Recalibrate"], ...(r.category === UNTRACKED ? [[2, ""] as [number, Cell]] : [])]));
+      if (r.description.trim().toLowerCase() !== BAL_CHECK || !r.id.startsWith("L")) continue;
+      const [account, v] = (Object.entries(r.amounts) as [AccountName, number][])[0] ?? [];
+      if (!account) continue;
+      const balCat = acc.balCategory(account);
+      const want: [string, string, string] = v < 0 && balCat
+        ? ["Expense", balCat, BAL_SPEND]
+        : ["Recalibrate", r.category === UNTRACKED || r.category === balCat ? "" : r.category, BAL_CHECK];
+      if (r.type === want[0] && r.category === want[1] && r.description === want[2]) continue;
+      await updateCells(d.sheets, tab, r.row, new Map<number, Cell>([[1, want[0]], [2, want[1]], [3, want[2]]]));
       n++;
     }
   }
-  await log(d.sheets, "migrate", "", "", "bal-recalibrate");
-  if (n) console.log(`migrated ${n} bal rows to Recalibrate`);
+  await log(d.sheets, "migrate", "", "", MIGRATION);
+  if (n) console.log(`migrated ${n} bal rows`);
 }
 
 async function ensureSetup(d: Deps) {
@@ -163,6 +174,43 @@ export async function handleEvent(d: Deps, ev: LineEvent, ownerId: string): Prom
   } catch (err) {
     // Redelivered events carry expired reply tokens; nothing else to do.
     console.error(err);
+  }
+}
+
+// ---------- iPhone Shortcut (no LINE) ----------
+
+export type QuickInput = { text?: string; image?: { data: Buffer; mimeType: string }; id: string };
+export type QuickResult = { reply: string; quiet: boolean };
+
+// No buttons outside LINE: rows without a category wait for the daily digest
+function plain(msgs: LineMessage[]): string {
+  return msgs.map((m) => m.text.replace(/\nWhich category\?$/, "\nNo category yet (it'll be in tonight's digest).")).join("\n");
+}
+
+export async function handleQuick(d: Deps, input: QuickInput): Promise<QuickResult> {
+  try {
+    await ensureSetup(d);
+    const c: Ctx = { ...d, acc: await readAccounts(d.sheets) };
+    if (input.image) {
+      // The automation resends the newest photo each time the bank app closes: skip Gemini for one already handled
+      const key = `Q${input.id}`;
+      if ((await readLog(d.sheets)).some((e) => e.kind === "seen" && e.id === key)) return { reply: "Already sent.", quiet: true };
+      const r = await readSlipImage(c, input.image, key, false);
+      const reply = plain(r.msgs);
+      if (r.quiet || reply.startsWith("✓")) await log(d.sheets, "seen", "", key);
+      return { reply, quiet: r.quiet };
+    }
+    const cmd = parseText(input.text ?? "", c.acc);
+    if (!cmd) return { reply: "Didn't get that. Try 65 lunch", quiet: false };
+    const msgs = await runCommand(c, cmd, `Q${input.id}`);
+    return { reply: plain(msgs), quiet: /^Already (logged|checked|undone)/.test(msgs[0]?.text ?? "") };
+  } catch (err) {
+    if (err instanceof SheetsQuotaError) {
+      await reportSheetsQuota(d);
+      return { reply: "Google Sheets is busy. Nothing logged, run it again in a minute.", quiet: false };
+    }
+    await reportError(d, "quick", err instanceof Error ? err.message : String(err));
+    return { reply: "Error, nothing was logged. Details sent to Discord.", quiet: false };
   }
 }
 
@@ -356,25 +404,31 @@ async function bal(d: Ctx, account: AccountName, actual: number, id: string, tod
   const prev = lastChecked(checks, txs, [account]).get(account) ?? null;
   const since = prev ? accuracyOf(txs, isoDate(addDays(ymdOf(prev), 1)), todayS, [account]) : null;
 
+  const spend = gap < 0 && !!d.acc.balCategory(account);
   let head: string;
   let buttons: QuickItem[] = [];
   if (gap === 0) {
     head = `✅ ${account} matches the sheet (${fmt(actual)}). Nothing logged.`;
   } else {
-    // Recalibrate: fixes the balance, never counted as spending or in category totals
-    const res = await writeEntry(d.sheets, {
-      date: today, type: "Recalibrate", category: d.acc.balCategory(account), description: "bal check", amounts: { [account]: gap }, id,
-    }, d.acc);
+    // Balance-tracked accounts (bal category set, e.g. Rabbit → Transportation): money that left is real spending.
+    // Everything else is a Recalibrate row: fixes the balance, never counted as spending or in category totals.
+    const e: Entry = spend
+      ? { date: today, type: "Expense", category: d.acc.balCategory(account), description: BAL_SPEND, amounts: { [account]: gap }, id }
+      : { date: today, type: "Recalibrate", category: "", description: BAL_CHECK, amounts: { [account]: gap }, id };
+    const res = await writeEntry(d.sheets, e, d.acc);
     if (res.duplicate) return [text(`Already logged (${res.tab} row ${res.row}).`)];
     await log(d.sheets, "write", res.tab, id, `bal ${account} ${gap}`);
-    buttons = rowButtons(res.tab, id, "Recalibrate");
-    head = gap < 0
-      ? `${account} was off by -${fmt(gap)} (sheet ${fmt(sheet.value)}, real ${fmt(actual)}). Recalibrated (not counted as spending).`
-      : `${account} has +${fmt(gap)} more than the sheet (sheet ${fmt(sheet.value)}, real ${fmt(actual)}): probably unlogged income or a refund, or something logged twice. Recalibrated (not counted as spending).`;
+    buttons = rowButtons(res.tab, id, e.type);
+    head = spend
+      ? `✓ ${account}: ${fmt(gap)} spent since the last check (sheet ${fmt(sheet.value)}, real ${fmt(actual)}). Logged as ${e.category}.`
+      : gap < 0
+        ? `${account} was off by -${fmt(gap)} (sheet ${fmt(sheet.value)}, real ${fmt(actual)}). Recalibrated (not counted as spending).`
+        : `${account} has +${fmt(gap)} more than the sheet (sheet ${fmt(sheet.value)}, real ${fmt(actual)}): probably unlogged income or a refund, or something logged twice. Recalibrated (not counted as spending).`;
   }
   await addCheck(d.sheets, { date: todayS, account, sheet: sheet.value, real: actual, gap, id });
   const a = since ? { ...since, unlogged: since.unlogged + Math.max(0, -gap), captured: null as number | null } : null;
   if (a) a.captured = a.logged + a.unlogged > 0 ? a.logged / (a.logged + a.unlogged) : null;
+  if (spend) return [text(head, buttons)]; // spending by balance, not a logging miss
   return [text(`${head}\n${checkLine(account, prev, todayS, a ?? { logged: 0, unlogged: 0, extra: 0, captured: null }, gap)}`, buttons)];
 }
 
@@ -511,20 +565,27 @@ export type SlipPlan = {
 };
 
 async function onImage(d: Ctx, messageId: string): Promise<LineMessage[]> {
-  const today = bkkToday(now(d));
-  const { categories } = await categoriesFor(d, today);
   const img = await d.line.getContent(messageId);
+  return (await readSlipImage(d, img, `L${messageId}`, true)).msgs;
+}
+
+type SlipResult = { msgs: LineMessage[]; quiet: boolean }; // quiet: nothing new happened (duplicate, not a slip)
+
+// interactive: LINE can ask with buttons; the iPhone Shortcut can't, so an unsure amount isn't written
+async function readSlipImage(d: Ctx, img: { data: Buffer; mimeType: string }, fallbackId: string, interactive: boolean): Promise<SlipResult> {
+  const today = bkkToday(now(d));
+  const { tab, categories } = await categoriesFor(d, today);
   let s;
   try {
     s = await d.ai.readSlip(img.data, img.mimeType, categories);
   } catch (err) {
     if (!(err instanceof QuotaError)) throw err;
     await reportQuota(d);
-    return [text("Gemini's free limit for today is used up, so I can't read slips right now. Send it as text, e.g. 250 lunch")];
+    return { msgs: [text("Gemini's free limit for today is used up, so I can't read slips right now. Send it as text, e.g. 250 lunch")], quiet: false };
   }
-  if (!s.is_slip) return [text("That doesn't look like a payment slip. Nothing logged.")];
+  if (!s.is_slip) return { msgs: [text("That doesn't look like a payment slip. Nothing logged.")], quiet: true };
   const amount = Math.round(Number(s.amount?.value) * 100) / 100;
-  if (!(amount > 0)) return [text("Couldn't read the amount. Send it as text, e.g. 120 lunch")];
+  if (!(amount > 0)) return { msgs: [text("Couldn't read the amount. Send it as text, e.g. 120 lunch")], quiet: false };
 
   const notes: string[] = [];
   let from = s.source_bank.confidence >= FIELD_MIN_CONFIDENCE ? d.acc.fromLoose(s.source_bank.value) : null;
@@ -538,32 +599,48 @@ async function onImage(d: Ctx, messageId: string): Promise<LineMessage[]> {
     date = today;
   }
   const ref = s.transaction_ref.confidence >= FIELD_MIN_CONFIDENCE ? s.transaction_ref.value.replace(/[^A-Za-z0-9]/g, "") : "";
-  const id = ref.length >= 6 ? `S${ref}` : `L${messageId}`;
+  const id = ref.length >= 6 ? `S${ref}` : fallbackId;
 
   const own = await readOwnAccounts(d.sheets, d.acc);
   const to = matchOwnAccount(own, s.recipient_name.value ?? "", s.recipient_account.value ?? "");
   const recipient = (s.recipient_name.value || s.recipient_account.value || "").trim().slice(0, 40);
+  // Memo typed in the bank app ("lunch", "#coffee") beats the payee name
+  const rawMemo = s.memo && s.memo.confidence >= FIELD_MIN_CONFIDENCE ? (s.memo.value ?? "").trim() : "";
+  const tag = rawMemo.match(/#(\S+)/)?.[1].replace(/_/g, " ");
+  const memo = rawMemo.replace(/#\S+/g, " ").replace(/\s+/g, " ").trim().slice(0, 40);
 
   let category = "";
+  let created = false;
   if (!to || to === from) {
-    const rules = await readRules(d.sheets);
-    category = matchRule(rules, recipient, categories) ??
-      (s.category.value && categories.includes(s.category.value) && s.category.confidence >= CATEGORY_MIN_CONFIDENCE ? s.category.value : "");
+    if (tag) {
+      ({ category, created } = await tagCategory(d, tab, tag, categories));
+      if (memo) await saveRule(d.sheets, memo, category);
+    } else {
+      const rules = await readRules(d.sheets);
+      category = (memo ? matchRule(rules, memo, categories) ?? matchCategoryName(memo, categories) : null) ??
+        matchRule(rules, recipient, categories) ??
+        (s.category.value && categories.includes(s.category.value) && s.category.confidence >= CATEGORY_MIN_CONFIDENCE ? s.category.value : "");
+    }
   }
-  const plan: SlipPlan = { date, amount, from, to: to && to !== from ? to : null, category, description: recipient, id, notes };
+  const plan: SlipPlan = { date, amount, from, to: to && to !== from ? to : null, category, description: memo || recipient, id, notes };
 
   // A wrong amount is worse than a missing row.
   if ((s.amount.confidence ?? 0) < AMOUNT_MIN_CONFIDENCE) {
+    if (!interactive) {
+      return { msgs: [text(`Not sure the amount is ${fmt(amount)}${recipient ? ` (to ${recipient})` : ""}. Nothing logged: send the slip in LINE to confirm.`)], quiet: false };
+    }
     const data = pb({
       a: "slip", amt: String(amount), f: d.acc.codeOf(plan.from), to: plan.to ? d.acc.codeOf(plan.to) : "",
-      d: isoDate(date), id, c: category, desc: recipient.slice(0, 30),
+      d: isoDate(date), id, c: category, desc: plan.description.slice(0, 30),
     });
-    return [text(`Read ${fmt(amount)} from ${plan.from}${recipient ? ` to ${recipient}` : ""}. Is the amount right?`, [
+    return { msgs: [text(`Read ${fmt(amount)} from ${plan.from}${recipient ? ` to ${recipient}` : ""}. Is the amount right?`, [
       { label: `Yes, ${fmt(amount)}`, data },
       { label: "No", data: pb({ a: "slipno" }) },
-    ])];
+    ])], quiet: false };
   }
-  return commitSlip(d, plan);
+  const r = await commitSlip(d, plan);
+  if (created && !r.duplicate) r.msgs[0].text += `\n🆕 New category: ${category}`;
+  return { msgs: r.msgs, quiet: r.duplicate };
 }
 
 async function slipConfirmed(d: Ctx, p: URLSearchParams): Promise<LineMessage[]> {
@@ -571,13 +648,13 @@ async function slipConfirmed(d: Ctx, p: URLSearchParams): Promise<LineMessage[]>
   const from = d.acc.byCode(p.get("f") ?? "");
   const amount = Number(p.get("amt"));
   if (!date || !from || !(amount > 0)) return [text("Slip data is broken. Send it as text.")];
-  return commitSlip(d, {
+  return (await commitSlip(d, {
     date, amount, from, to: d.acc.byCode(p.get("to") ?? ""), category: p.get("c") ?? "",
     description: p.get("desc") ?? "", id: p.get("id") ?? "", notes: [],
-  });
+  })).msgs;
 }
 
-async function commitSlip(d: Ctx, s: SlipPlan): Promise<LineMessage[]> {
+async function commitSlip(d: Ctx, s: SlipPlan): Promise<{ msgs: LineMessage[]; duplicate: boolean }> {
   const e: Entry = s.to
     ? { date: s.date, type: "Transfer", category: "", description: s.description, amounts: { [s.from]: -s.amount, [s.to]: s.amount }, id: s.id }
     : { date: s.date, type: "Expense", category: s.category, description: s.description, amounts: { [s.from]: -s.amount }, id: s.id };
@@ -586,5 +663,5 @@ async function commitSlip(d: Ctx, s: SlipPlan): Promise<LineMessage[]> {
     await log(d.sheets, "lowconf", quarterTabName(s.date), s.id, s.notes.join("; "));
     msgs[0].text += `\nNote: ${s.notes.join("; ")}`;
   }
-  return msgs;
+  return { msgs, duplicate };
 }

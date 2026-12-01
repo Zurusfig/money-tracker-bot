@@ -10,6 +10,7 @@ export type SlipData = {
   recipient_account: Field<string>;
   datetime: Field<string>;
   transaction_ref: Field<string>;
+  memo?: Field<string>;
   category: Field<string>;
 };
 
@@ -93,9 +94,10 @@ export class Gemini implements Ai {
         recipient_account: field(str),
         datetime: field(str),
         transaction_ref: field(str),
+        memo: field(str),
         category: field({ type: "string", enum: [...categories, ""] }),
       },
-      required: ["is_slip", "amount", "source_bank", "recipient_name", "recipient_account", "datetime", "transaction_ref", "category"],
+      required: ["is_slip", "amount", "source_bank", "recipient_name", "recipient_account", "datetime", "transaction_ref", "memo", "category"],
     };
     const prompt = [
       "This should be a Thai bank or e-wallet transfer/payment slip. Extract fields exactly as printed.",
@@ -105,7 +107,8 @@ export class Gemini implements Ai {
       "recipient_name / recipient_account: the payee as printed (account numbers are often masked, keep the visible digits).",
       "datetime: 'YYYY-MM-DD HH:mm' in the Gregorian calendar. Slips often print Buddhist years (2569 = 2026) and Thai month abbreviations.",
       "transaction_ref: the transaction/reference number printed on the slip.",
-      `category: the most likely spending category for this payee, from: ${categories.join(" | ")}. Use "" if unsure.`,
+      "memo: the note the payer typed (labelled Memo, Note or บันทึกช่วยจำ), exactly as printed including any #. Empty if none.",
+      `category: the most likely spending category for this payment (use the memo if there is one, else the payee), from: ${categories.join(" | ")}. Use "" if unsure.`,
       "Use empty string and confidence 0 for anything you cannot read. Confidence is your probability that the value is exactly right.",
     ].join("\n");
     return (await this.generate([{ inlineData: { mimeType, data: image.toString("base64") } }, { text: prompt }], schema)) as SlipData;
